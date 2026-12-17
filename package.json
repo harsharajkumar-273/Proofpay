@@ -14,7 +14,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "smoke": "node scripts/smoke.mjs",
-    "preflight": "node scripts/preflight.mjs"
+    "preflight": "node scripts/preflight.mjs",
+    "bench": "tsx bench/verifier-bench.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.3.14",

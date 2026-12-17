@@ -53,11 +53,11 @@ npm run test:browser
 npm run format:check
 ```
 
-The build passes **80 unit/API tests and 7 real-browser tests** plus the TypeScript and Vite checks. The agent browser tests use a deterministic or mocked model and simulated payment.
+The build passes **80 unit/API tests and 8 real-browser tests** plus the TypeScript and Vite checks. The agent browser tests use a deterministic or mocked model and simulated payment.
 
 **PayPal sandbox authentication and a buyer-approved $75 authorization have succeeded. Live AI-generated delivery, sandbox capture/refund, webhook delivery and hosted deployment remain pending.** The [source repository](https://github.com/harsharajkumar-273/Paypal-AI-hackathon-) is public under the MIT license. See the [validation record](docs/VALIDATION.md) for completed checks and the remaining acceptance checklist.
 
-See the [validation record](docs/VALIDATION.md) for what has been run and what has not. If Chromium lives in a custom directory, set `PLAYWRIGHT_BROWSERS_PATH` for installation, the app and the tests. On Linux, Chromium may need system packages: `npx playwright install --with-deps chromium`.
+The verifier that gates payment is itself red-teamed: `npm run bench` runs 26 labelled patches, including adversarial ones, and the hardened verifier makes no wrong payment decision on that corpus where the original made six. See the [benchmark](docs/BENCHMARK.md). The [validation record](docs/VALIDATION.md) lists what has been run and what has not. If Chromium lives in a custom directory, set `PLAYWRIGHT_BROWSERS_PATH` for installation, the app and the tests. On Linux, Chromium may need system packages: `npx playwright install --with-deps chromium`.
 
 ## Limits
 
@@ -82,6 +82,7 @@ The [Dockerfile](Dockerfile) and [Render Blueprint](render.yaml) define a web se
 | [Architecture](docs/ARCHITECTURE.md) | Data flow, boundaries, records and API routes                               |
 | [Features](docs/FEATURES.md)         | Decision replay, agreement changes, human delivery                          |
 | [Setup](docs/SETUP.md)               | Configuration, provider runs and hosting                                    |
+| [Benchmark](docs/BENCHMARK.md)       | Red-team results for the payment-gating verifier                            |
 | [Validation](docs/VALIDATION.md)     | Completed checks and pending provider runs                                  |
 | [Submission](docs/SUBMISSION.md)     | Hackathon text and checklist                                                |
 | [Video guide](docs/AGENT_DEMO.md)    | Timed script and recording steps                                            |

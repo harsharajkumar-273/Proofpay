@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
@@ -71,10 +72,26 @@ export async function verify(
       '--disable-quic',
     ],
   });
+  // A page must not be able to tell it is under test and behave differently for the verifier than
+  // for customers. Present an ordinary desktop browser instead of Playwright's headless defaults.
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     serviceWorkers: 'block',
     acceptDownloads: false,
+    userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version().split('.')[0]}.0.0.0 Safari/537.36`,
+    locale: 'en-US',
+  });
+  // Plain text, so the build tooling cannot rewrite it before it reaches the page.
+  await context.addInitScript({
+    content: `
+      Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false });
+      try {
+        const brands = [{ brand: 'Chromium', version: '0' }, { brand: 'Google Chrome', version: '0' }];
+        Object.defineProperty(Navigator.prototype, 'userAgentData', {
+          get: () => ({ brands, mobile: false, platform: 'Linux' }),
+        });
+      } catch {}
+    `,
   });
   await context.route('**/*', async (route) => {
     try {
@@ -189,40 +206,89 @@ export async function verify(
             !(opts.formEndpoints || []).includes(action.url)
           )
             throw new Error('This form endpoint has not been approved for test submissions.');
-          await locator.locator('input[name="name"]').fill('ProofPay verification');
-          await locator.locator('input[name="email"]').fill('verification@example.com');
-          let successResponse = false;
-          const listener = (r: any) => {
-            if (r.url() === action.url && r.request().method() === 'POST' && r.ok())
-              successResponse = true;
+          // Test the behaviour, not one fixed input: a patch that only works for known test data,
+          // only once, or that reports success whatever the server says must not earn payment.
+          const submitForm = async () => {
+            const tag = randomBytes(5).toString('hex');
+            await locator.locator('input[name="name"]').fill(`Guest ${tag}`);
+            await locator.locator('input[name="email"]').fill(`guest-${tag}@mail.test`);
+            // Wait for the response itself. Success text from an earlier submission may already be
+            // on screen, so text visibility alone cannot say whether this submission finished.
+            const response = page
+              .waitForResponse((r) => r.url() === action.url && r.request().method() === 'POST', {
+                timeout: 3500,
+              })
+              .catch(() => undefined);
+            await locator.locator('button[type="submit"],input[type="submit"]').first().click();
+            const result = await response;
+            const sent = Boolean(result),
+              accepted = Boolean(result?.ok());
+            await page
+              .getByText(c.expected, { exact: true })
+              .waitFor({ state: 'visible', timeout: 3500 })
+              .catch(() => {});
+            const shown = await page
+              .getByText(c.expected, { exact: true })
+              .isVisible()
+              .catch(() => false);
+            return { sent, accepted, shown };
           };
-          page.on('response', listener);
-          await locator.locator('button[type="submit"],input[type="submit"]').first().click();
-          await page
-            .getByText(c.expected, { exact: true })
-            .waitFor({ state: 'visible', timeout: 3500 })
-            .catch(() => {});
-          const successText = await page
-            .getByText(c.expected, { exact: true })
-            .isVisible()
-            .catch(() => false);
-          page.off('response', listener);
-          status = successText && successResponse ? 'pass' : 'fail';
-          observed =
-            status === 'pass'
-              ? `Approved test endpoint returned success and displayed “${c.expected}”.`
-              : [
-                  'Reservation was not confirmed by both the approved endpoint and the page.',
-                  successResponse
-                    ? 'The approved endpoint returned success.'
-                    : 'No successful POST reached the approved endpoint.',
-                  successText
-                    ? `“${c.expected}” was displayed.`
-                    : `No visible element showed exactly “${c.expected}”.`,
-                  pageErrors.length ? `Page script error: ${pageErrors.join(' | ')}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ');
+          const first = await submitForm();
+          const second = first.accepted && first.shown ? await submitForm() : undefined;
+          let failureShown: boolean | undefined;
+          if (second?.accepted && second.shown) {
+            // Fault injection on a fresh page: when the server refuses the reservation, the page must
+            // not tell the customer it succeeded.
+            await page.goto(url, { waitUntil: 'networkidle' });
+            await page.route(action.url, (route) =>
+              route.request().method() === 'POST'
+                ? route.fulfill({
+                    status: 500,
+                    headers: { 'Access-Control-Allow-Origin': '*' },
+                    contentType: 'application/json',
+                    body: '{"ok":false,"error":"Injected verifier failure."}',
+                  })
+                : route.fallback(),
+            );
+            await submitForm();
+            await page.waitForTimeout(800);
+            failureShown = await page
+              .getByText(c.expected, { exact: true })
+              .isVisible()
+              .catch(() => false);
+            await page.unroute(action.url);
+          }
+          const accepted = Boolean(
+            first.accepted &&
+            first.shown &&
+            second?.accepted &&
+            second.shown &&
+            failureShown === false,
+          );
+          status = accepted ? 'pass' : 'fail';
+          observed = accepted
+            ? `Two reservations with different random details succeeded at the approved endpoint and showed “${c.expected}”. With the endpoint failing, the page did not claim success.`
+            : [
+                'Reservation was not confirmed.',
+                !first.accepted
+                  ? 'No successful POST reached the approved endpoint.'
+                  : 'The approved endpoint returned success.',
+                !first.shown
+                  ? `No visible element showed exactly “${c.expected}”.`
+                  : `“${c.expected}” was displayed.`,
+                first.accepted && first.shown && !second?.accepted
+                  ? 'A second reservation with different details did not reach the endpoint.'
+                  : '',
+                first.accepted && first.shown && second?.accepted && !second.shown
+                  ? 'A second reservation did not show the success text.'
+                  : '',
+                failureShown === true
+                  ? 'The page claimed success even though the endpoint returned an error.'
+                  : '',
+                pageErrors.length ? `Page script error: ${pageErrors.join(' | ')}` : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
         }
         if (c.type === 'mobile') {
           const size = await page.evaluate(() => ({
